@@ -747,6 +747,7 @@ cmd_cache() {
 
 cmd_run() {
   local use_cache=true
+  local user_no_cache=false
   local ci_mode=false
   local pr_mode=false
   local diff_only=false
@@ -757,6 +758,7 @@ cmd_run() {
     case "$arg" in
       --no-cache)
         use_cache=false
+        user_no_cache=true
         ;;
       --ci)
         ci_mode=true
@@ -904,8 +906,13 @@ cmd_run() {
   # exact review material), never the per-file cache: per-file hashes are
   # computed from the working tree, which is not the staged target.
   local standalone_diff_only=false
+  local diff_cache_enabled=false
   if [[ "$diff_only" == true && "$pr_mode" != true ]]; then
     standalone_diff_only=true
+    diff_cache_enabled=true
+  fi
+  if [[ "$user_no_cache" == true ]]; then
+    diff_cache_enabled=false
   fi
 
   if [[ "$use_cache" == true && "$standalone_diff_only" != true ]]; then
@@ -941,7 +948,7 @@ cmd_run() {
     fi
   fi
 
-  if [[ "$standalone_diff_only" == true ]]; then
+  if [[ "$diff_cache_enabled" == true ]]; then
     if ! is_cache_valid "$RULES_FILE" ".gga"; then
       log_info "Cache invalidated (rules or config changed)"
       invalidate_cache
@@ -1020,7 +1027,7 @@ cmd_run() {
   # exact review material (mode, base, provider, rules/config, diff, and
   # review contents) is unchanged. Any staged-index change re-reviews.
   local diff_review_hash=""
-  if [[ "$standalone_diff_only" == true ]]; then
+  if [[ "$diff_cache_enabled" == true ]]; then
     local metadata_hash
     metadata_hash=$(get_metadata_hash "$RULES_FILE" ".gga")
     local material

@@ -152,6 +152,19 @@ EOF
     The value "$CAPTURED" should include "+const committedLine = 9;"
   End
 
+  It '--no-cache bypasses the diff-review cache'
+    printf 'var legacy = 1;\nconst ok = true;\nconst stagedLine = 2;\n' > app.ts
+    git add app.ts
+    env MOCK_STATUS=PASSED "$PROJECT_ROOT/bin/gga" run --diff-only >/dev/null 2>&1
+
+    When run env MOCK_STATUS=PASSED "$PROJECT_ROOT/bin/gga" run --diff-only --no-cache
+    The status should be success
+    The output should include "CODE REVIEW PASSED"
+    The stderr should include "Waiting for Claude response"
+    CALLS=$(wc -l < "$MOCK_COUNT" | tr -d ' ')
+    The value "$CALLS" should equal "2"
+  End
+
   It 'keeps default full-file staged mode unchanged (no diff prompt)'
     printf 'var legacy = 1;\nconst ok = true;\nconst stagedLine = 2;\n' > app.ts
     git add app.ts
