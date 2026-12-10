@@ -315,3 +315,33 @@ clear_all_cache() {
 clear_project_cache() {
   invalidate_cache
 }
+
+# ============================================================================
+# Diff-review result cache (standalone --diff-only)
+# ============================================================================
+# Keyed by a caller-computed hash of the full review material (mode, base,
+# provider, rules/config metadata, diff, and review contents). A full-file
+# per-file entry can never satisfy a diff review and vice versa: the two
+# keyspaces live in separate directories and are only written by their own
+# mode.
+
+# Check if a diff review with this material hash passed before
+is_diff_review_cached() {
+  local material_hash="$1"
+  local cache_dir
+  cache_dir=$(get_project_cache_dir) || return 1
+
+  [[ -n "$material_hash" && -f "$cache_dir/diff/$material_hash" ]] || return 1
+  [[ "$(cat "$cache_dir/diff/$material_hash")" == "PASSED" ]]
+}
+
+# Record a passed diff review
+cache_diff_review_passed() {
+  local material_hash="$1"
+  local cache_dir
+  cache_dir=$(get_project_cache_dir) || return 1
+
+  [[ -n "$material_hash" ]] || return 1
+  mkdir -p "$cache_dir/diff"
+  echo "PASSED" > "$cache_dir/diff/$material_hash"
+}

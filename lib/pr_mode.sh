@@ -10,6 +10,9 @@
 # - get_pr_diff(): Get the diff for the PR range
 # - validate_pr_mode_flags(): Validate --pr-mode and --diff-only flags
 # - build_pr_prompt(): Build review prompt for PR mode
+# - get_staged_diff()/get_ci_diff(): Diff sources for standalone diff-only
+# - build_diff_prompt(): Scope-limited prompt for staged/CI diff-only review
+# - build_diff_review_material(): Cache-key material for diff-only approvals
 # ============================================================================
 
 # ============================================================================
@@ -156,20 +159,45 @@ get_pr_diff() {
 }
 
 # ============================================================================
+# Staged / CI diffs (standalone --diff-only)
+# ============================================================================
+
+# Get the staged diff (exact index content, unstaged edits excluded)
+get_staged_diff() {
+  git diff --cached 2>/dev/null
+}
+
+# Get the diff of the last commit (CI mode); falls back to the root commit diff
+get_ci_diff() {
+  if git rev-parse --verify --quiet HEAD~1 >/dev/null 2>&1; then
+    git diff HEAD~1..HEAD 2>/dev/null
+  else
+    git show --format= --no-ext-diff HEAD 2>/dev/null
+  fi
+}
+
+# Print a file's review content: staged blob for "staged", worktree otherwise
+print_review_file_content() {
+  local file="$1"
+  local source="${2:-worktree}"
+
+  if [[ "$source" == "staged" ]]; then
+    git show ":$file" 2>/dev/null
+  elif [[ -f "$file" ]]; then
+    cat "$file"
+  fi
+}
+
+# ============================================================================
 # Flag Validation
 # ============================================================================
 
 # Validate PR mode flags
 # Usage: validate_pr_mode_flags <pr_mode> <diff_only>
+# --diff-only is valid in every mode: staged (pre-commit, default),
+# --ci (last commit), and --pr-mode (branch range). The mode selects the
+# diff source, so no combination is rejected here.
 validate_pr_mode_flags() {
-  local pr_mode="$1"
-  local diff_only="$2"
-
-  if [[ "$diff_only" == "true" && "$pr_mode" != "true" ]]; then
-    echo "Error: --diff-only can only be used with --pr-mode" >&2
-    return 1
-  fi
-
   return 0
 }
 
@@ -178,7 +206,7 @@ validate_pr_mode_flags() {
 # ============================================================================
 
 # Build the review prompt for PR mode
-# Usage: build_pr_prompt <rules> <files> <diff_only> <diff_content> <base_branch>
+# Usage: build_pr_prompt <rules> <files> <diff_only> <diff_content> <base_branch> [content_source: staged|worktree]
 build_pr_prompt() {
   local rules="$1"
   local files="$2"
@@ -205,6 +233,16 @@ EOF
 ${diff_content}
 === END PR DIFF ===
 
+=== REVIEW SCOPE (diff-only) ===
+The diff above is the change under review; file contents are context.
+Fail only for defects the diff introduces, worsens, or newly exposes or
+reaches, including defects caused by removed lines (for example a removed
+guard) and new calls into unsafe helpers visible in the context.
+Report pre-existing violations the diff does not affect separately under
+"Legacy (non-blocking):" and do not fail for them, except critical
+security or data-loss defects, which always block.
+=== END REVIEW SCOPE ===
+
 === FILES (complete content for context) ===
 EOF
   else
@@ -219,9 +257,7 @@ EOF
     if [[ -n "$file" ]]; then
       echo ""
       echo "--- FILE: $file ---"
-      if [[ -f "$file" ]]; then
-        cat "$file"
-      fi
+      print_review_file_content "$file" "${6:-worktree}"
     fi
   done <<< "$files"
 
@@ -243,4 +279,96 @@ STATUS: FAILED
 
 **Begin with STATUS:**
 EOF
+}
+
+# ============================================================================
+# Standalone diff-only prompt (staged pre-commit and CI modes)
+# ============================================================================
+
+# Build the scope-limited prompt for `gga run --diff-only` (staged) and
+# `gga run --ci --diff-only` (last commit).
+# Usage: build_diff_prompt <rules> <files> <diff_content> <mode_label> <content_source>
+build_diff_prompt() {
+  local rules="$1"
+  local files="$2"
+  local diff_content="$3"
+  local mode_label="$4"
+  local content_source="${5:-worktree}"
+
+  cat << EOF
+You are a code reviewer analyzing ${mode_label} changes against the coding standards.
+
+=== CODING STANDARDS ===
+${rules}
+=== END CODING STANDARDS ===
+
+=== DIFF UNDER REVIEW ===
+${diff_content}
+=== END DIFF UNDER REVIEW ===
+
+=== REVIEW SCOPE (diff-only) ===
+The diff above is the change under review; file contents below are context.
+Fail only for defects the diff introduces, worsens, or newly exposes or
+reaches, including defects caused by removed lines (for example a removed
+guard) and new calls into unsafe helpers visible in the context.
+Report pre-existing violations the diff does not affect separately under
+"Legacy (non-blocking):" and do not fail for them, except critical
+security or data-loss defects, which always block.
+=== END REVIEW SCOPE ===
+
+=== FILES (complete content for context) ===
+EOF
+
+  while IFS= read -r file; do
+    if [[ -n "$file" ]]; then
+      echo ""
+      echo "--- FILE: $file ---"
+      print_review_file_content "$file" "$content_source"
+    fi
+  done <<< "$files"
+
+  cat << 'EOF'
+
+=== END FILES ===
+
+**IMPORTANT: Your response MUST include one of these lines near the beginning:**
+STATUS: PASSED
+STATUS: FAILED
+
+**If FAILED:** List each blocking violation with:
+- File name
+- Line number (if applicable)
+- Rule violated
+- Description of the issue
+
+**If PASSED:** Confirm the change introduces no blocking violations. Legacy
+findings, if any, go under "Legacy (non-blocking):".
+
+**Begin with STATUS:**
+EOF
+}
+
+# Cache-key material for a diff-only approval. Binds the approval to the
+# mode, comparison base, provider, rules/config metadata hash, the exact
+# diff, and the exact review contents (staged blobs or worktree files), so
+# a changed index or an unrelated unstaged edit cannot reuse it.
+# Usage: build_diff_review_material <mode> <base> <provider> <metadata_hash> <diff> <files> <content_source>
+build_diff_review_material() {
+  local mode="$1"
+  local base="$2"
+  local provider="$3"
+  local metadata_hash="$4"
+  local diff_content="$5"
+  local files="$6"
+  local content_source="${7:-worktree}"
+
+  printf 'mode=%s\nbase=%s\nprovider=%s\nmetadata=%s\n---diff---\n%s\n' \
+    "$mode" "$base" "$provider" "$metadata_hash" "$diff_content"
+  while IFS= read -r file; do
+    if [[ -n "$file" ]]; then
+      printf -- '---file: %s---\n' "$file"
+      print_review_file_content "$file" "$content_source"
+      printf '\n'
+    fi
+  done <<< "$files"
 }

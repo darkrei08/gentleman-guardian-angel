@@ -201,7 +201,7 @@ print_help() {
   echo "                    Use this in GitLab CI, GitHub Actions, etc."
   echo "  --pr-mode         PR mode: review all files changed in the full PR"
   echo "                    Auto-detects base branch (main/master/develop)"
-  echo "  --diff-only       With --pr-mode: send only diffs (faster, cheaper)"
+  echo "  --diff-only       Send only the diff (staged, --ci, or --pr-mode) plus file context"
   echo ""
   echo -e "${BOLD}CONFIGURATION:${NC}"
   echo -e "  Create a ${CYAN}.gga${NC} file in your project root or"
@@ -230,6 +230,8 @@ print_help() {
   echo "  gga run --ci           # Run review in CI (last commit)"
   echo "  gga run --pr-mode      # Review full PR changes"
   echo "  gga run --pr-mode --diff-only  # Review PR diffs only"
+  echo "  gga run --diff-only            # Review the staged diff only (pre-commit)"
+  echo "  gga run --ci --diff-only       # Review the last commit's diff only"
   echo "  gga cache status       # Show cache info"
   echo ""
   echo -e "${BOLD}ENVIRONMENT VARIABLES:${NC}"
@@ -834,8 +836,12 @@ cmd_run() {
     else
       log_info "Mode: ${CYAN}PR (full file review)${NC}"
     fi
+  elif [[ "$ci_mode" == true && "$diff_only" == true ]]; then
+    log_info "Mode: ${CYAN}CI (diff-only review of last commit)${NC}"
   elif [[ "$ci_mode" == true ]]; then
     log_info "Mode: ${CYAN}CI (reviewing last commit)${NC}"
+  elif [[ "$diff_only" == true ]]; then
+    log_info "Mode: ${CYAN}Staged (diff-only review)${NC}"
   fi
   
   # Cache status
@@ -845,6 +851,8 @@ cmd_run() {
     log_info "Cache: ${YELLOW}disabled (PR mode)${NC}"
   elif [[ "$ci_mode" == true ]]; then
     log_info "Cache: ${YELLOW}disabled (CI mode)${NC}"
+  elif [[ "$diff_only" == true ]]; then
+    log_info "Cache: ${GREEN}enabled (diff-review)${NC}"
   else
     log_info "Cache: ${YELLOW}disabled (--no-cache)${NC}"
   fi
@@ -892,7 +900,15 @@ cmd_run() {
   local files_to_review="$FILES_TO_CHECK"
   local cache_initialized=false
   
-  if [[ "$use_cache" == true ]]; then
+  # Standalone diff-only reviews use the diff-review cache (keyed by the
+  # exact review material), never the per-file cache: per-file hashes are
+  # computed from the working tree, which is not the staged target.
+  local standalone_diff_only=false
+  if [[ "$diff_only" == true && "$pr_mode" != true ]]; then
+    standalone_diff_only=true
+  fi
+
+  if [[ "$use_cache" == true && "$standalone_diff_only" != true ]]; then
     # Check if cache is valid, if not invalidate it
     if ! is_cache_valid "$RULES_FILE" ".gga"; then
       log_info "Cache invalidated (rules or config changed)"
@@ -923,6 +939,15 @@ cmd_run() {
     if [[ $cached_count -gt 0 ]]; then
       log_success "$cached_count file(s) passed from cache"
     fi
+  fi
+
+  if [[ "$standalone_diff_only" == true ]]; then
+    if ! is_cache_valid "$RULES_FILE" ".gga"; then
+      log_info "Cache invalidated (rules or config changed)"
+      invalidate_cache
+    fi
+    init_cache "$RULES_FILE" ".gga" > /dev/null
+    cache_initialized=true
   fi
 
   echo -e "${BOLD}Files to review:${NC}"
@@ -959,6 +984,28 @@ cmd_run() {
       pr_diff=$(get_pr_diff "$pr_range")
     fi
     PROMPT=$(build_pr_prompt "$RULES" "$files_to_review" "$diff_only" "$pr_diff" "$pr_base")
+  elif [[ "$standalone_diff_only" == true ]]; then
+    # Staged/CI diff-only: dedicated scope-limited prompt builder
+    local diff_content=""
+    local diff_mode_label=""
+    local diff_base=""
+    local diff_source="worktree"
+    if [[ "$ci_mode" == true ]]; then
+      diff_content=$(get_ci_diff)
+      diff_mode_label="CI last-commit"
+      if git rev-parse --verify --quiet HEAD~1 >/dev/null 2>&1; then
+        diff_base="HEAD~1..HEAD"
+      else
+        diff_base="HEAD (root commit)"
+      fi
+    else
+      diff_content=$(get_staged_diff)
+      diff_mode_label="staged"
+      diff_base="HEAD"
+      diff_source="staged"
+    fi
+    diff_mode_label="${diff_mode_label} diff-only"
+    PROMPT=$(build_diff_prompt "$RULES" "$files_to_review" "$diff_content" "$diff_mode_label" "$diff_source")
   else
     # Normal/CI mode: use standard prompt builder
     # In CI mode, read from filesystem; otherwise read from staging area
@@ -967,6 +1014,23 @@ cmd_run() {
       use_staged="false"
     fi
     PROMPT=$(build_prompt "$RULES" "$files_to_review" "$use_staged" "$commit_msg")
+  fi
+
+  # Diff-review cache: a previous PASSED approval is reused only when the
+  # exact review material (mode, base, provider, rules/config, diff, and
+  # review contents) is unchanged. Any staged-index change re-reviews.
+  local diff_review_hash=""
+  if [[ "$standalone_diff_only" == true ]]; then
+    local metadata_hash
+    metadata_hash=$(get_metadata_hash "$RULES_FILE" ".gga")
+    local material
+    material=$(build_diff_review_material "$diff_mode_label" "$diff_base" "$PROVIDER" "$metadata_hash" "$diff_content" "$files_to_review" "$diff_source")
+    diff_review_hash=$(get_string_hash "$material")
+    if is_diff_review_cached "$diff_review_hash"; then
+      log_success "CODE REVIEW PASSED (cached)"
+      echo ""
+      exit 0
+    fi
   fi
 
   # Execute review with timeout and progress feedback
@@ -1019,6 +1083,9 @@ cmd_run() {
       # Cache the passed files
       if [[ "$cache_initialized" == true ]]; then
         cache_files_passed "$files_to_review"
+      fi
+      if [[ -n "$diff_review_hash" ]]; then
+        cache_diff_review_passed "$diff_review_hash"
       fi
       log_success "CODE REVIEW PASSED"
       echo ""

@@ -270,11 +270,9 @@ Describe 'PR Mode'
       The status should be success
     End
 
-    It 'fails with --diff-only without --pr-mode'
+    It 'succeeds with --diff-only standalone (staged mode)'
       When call validate_pr_mode_flags false true
-      The status should be failure
-      The stderr should include "diff-only"
-      The stderr should include "pr-mode"
+      The status should be success
     End
 
     It 'succeeds when neither flag is set'
@@ -318,6 +316,80 @@ src/utils.ts" false "" "main"
       When call build_pr_prompt "rules" "src/app.ts" false "" "main"
       The output should include "STATUS: PASSED"
       The output should include "STATUS: FAILED"
+    End
+
+    It 'scopes diff-only failures to defects the diff introduces or worsens'
+      diff_content="diff --git a/src/app.ts b/src/app.ts
+@@ -1 +1 @@
+-old"
+      When call build_pr_prompt "rules" "src/app.ts" true "$diff_content" "main"
+      The output should include "REVIEW SCOPE (diff-only)"
+      The output should include "Legacy (non-blocking)"
+      The output should include "critical"
+    End
+  End
+
+  Describe 'get_staged_diff() / get_ci_diff()'
+    It 'get_staged_diff reads the index diff'
+      git() {
+        if [[ "$*" == "diff --cached" ]]; then
+          echo "diff --git a/f b/f"
+          echo "+staged-line"
+        fi
+      }
+
+      When call get_staged_diff
+      The output should include "+staged-line"
+    End
+
+    It 'get_ci_diff reads HEAD~1..HEAD when a parent exists'
+      git() {
+        case "$*" in
+          "rev-parse --verify --quiet HEAD~1") return 0 ;;
+          "diff HEAD~1..HEAD") echo "+ci-line" ;;
+        esac
+      }
+
+      When call get_ci_diff
+      The output should include "+ci-line"
+    End
+
+    It 'get_ci_diff falls back to the root commit diff'
+      git() {
+        case "$*" in
+          "rev-parse --verify --quiet HEAD~1") return 1 ;;
+          "show --format= --no-ext-diff HEAD") echo "+root-line" ;;
+        esac
+      }
+
+      When call get_ci_diff
+      The output should include "+root-line"
+    End
+  End
+
+  Describe 'build_diff_prompt()'
+    It 'includes the diff, the scope contract, and staged file content'
+      git() {
+        if [[ "$1" == "show" ]]; then
+          echo "STAGED_CONTENT_MARKER"
+        fi
+      }
+
+      When call build_diff_prompt "rules" "src/app.ts" "+new-line" "staged diff-only" "staged"
+      The output should include "+new-line"
+      The output should include "REVIEW SCOPE (diff-only)"
+      The output should include "Legacy (non-blocking)"
+      The output should include "STAGED_CONTENT_MARKER"
+      The output should include "STATUS: PASSED"
+    End
+
+    It 'reads worktree content when source is not staged'
+      git() {
+        echo "SHOULD_NOT_APPEAR"
+      }
+
+      When call build_diff_prompt "rules" "src/app.ts" "+new-line" "CI diff-only" "worktree"
+      The output should not include "SHOULD_NOT_APPEAR"
     End
   End
 End

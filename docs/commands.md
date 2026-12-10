@@ -18,6 +18,8 @@ Full command reference for Gentleman Guardian Angel.
 | `run --ci`                  | Run code review on last commit (for CI/CD)                | `gga run --ci`                  |
 | `run --pr-mode`             | Review all files changed in the full PR                   | `gga run --pr-mode`             |
 | `run --pr-mode --diff-only` | PR review with diffs only (faster, cheaper)               | `gga run --pr-mode --diff-only` |
+| `run --diff-only` | Review the staged diff plus staged file context; only introduced/worsened/newly reachable defects block | `gga run --diff-only` |
+| `run --ci --diff-only` | Review the last commit's diff only | `gga run --ci --diff-only` |
 | `run --no-cache`            | Run review ignoring cache                                 | `gga run --no-cache`            |
 | `config`                    | Display current configuration and status                  | `gga config`                    |
 | `cache status`              | Show cache status for current project                     | `gga cache status`              |
